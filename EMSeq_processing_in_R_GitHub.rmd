@@ -1,0 +1,272 @@
+---
+title: "EMSeq_data_processing"
+output: github_document
+---
+
+```{r setup, include=FALSE}
+knitr::opts_chunk$set(echo = TRUE)
+```
+
+## Converting EMSeq data into methyKit format
+The code is adapted from Meeri Pekkarinen's code
+Quick recap of the steps so far:
+FastQC on raw data -> Adapter trimming (TrimGalore!) -> new FastQC
+Alignment of trimmed adapter reads with bismark
+Deduplication with bismark (no UMIs in the workflow)
+Methylation extraction with bismark (on the deduplicated NOT SORTED reads)
+Note: Sorted bams and indices were generated in 06_Sorted only for Tomi, NOT used for methylation extraction
+
+### setup
+```{r}
+library(methylKit, lib = "/scratch/svc_td_cri/projects/CNS_TF_project/R packages/")
+library(scales)
+library(openxlsx, lib = "~")
+library(plotrix)
+library(IlluminaHumanMethylation450kprobe, lib = "/scratch/svc_td_cri/projects/CNS_TF_project/R packages/")
+
+input_dir <- "/scratch/svc_td_cri/datasets/EMSeq_cfDNA_revision/"
+p2rm <- "_R1_val_1_bismark_bt2_pe.deduplicated.CpG_report.txt"
+path_to_data <- paste0(input_dir, "07_Methylation_calling/")
+output_dir <- paste0(input_dir, "08_R_analysis/")
+sample_sheet <- paste0(input_dir, "aviti_sample_sheet.csv")
+```
+
+## Defining the function to read in the files
+
+```{r}
+convert_bismark_CpG_reports_into_methylKit_DB <- function(path_to_data = NULL,
+                                                          pattern_to_remove = "_bismark_bt2_pe.deduplicated.CpG_report.txt",
+                                                          assembly_name = "hg19", context = "CpG",
+                                                          sample_sheet = NULL, sample_sheet_separator = ";",
+                                                          db_output_dir = NULL) {
+
+  pattern_to_search <- ""
+  if (pattern_to_remove == "") {
+    pattern_to_search = ".bam$"
+  } else {
+    pattern_to_search = pattern_to_remove
+  }
+
+  sample_info <- read.csv(sample_sheet, sep = sample_sheet_separator)
+
+  bismark_files <- list.files(path = path_to_data,
+                              pattern = pattern_to_search,
+                              full.names = TRUE)
+
+  bismark_basenames <- list.files(path = path_to_data,
+                                  pattern = pattern_to_search,
+                                  full.names = FALSE)
+
+  sample_ids <- sub(pattern_to_search, "", bismark_basenames)
+
+  if (all(sample_ids %in% sample_info$Sample_id)) {
+    #order the sample sheet based on filename to get groups in appropriate order
+    rownames(sample_info) = sample_info$Sample_id
+    sample_info = sample_info[sample_ids, ]
+    treatments = sample_info$Group
+
+
+    methDB <- methRead(location = as.list(bismark_files),
+                       sample.id = as.list(sample_ids),
+                       pipeline = "bismarkCytosineReport",
+                       assembly = assembly_name,
+                       treatment = treatments,
+                       context = context,
+                       mincov = 1,
+                       header = FALSE)
+
+
+    saveRDS(methDB, file.path(db_output_dir, "EMSeq_new_CpGs_as_methylRaw.RDS"))
+
+  }
+}
+```
+
+## Applying the function
+Note: trying to read in the gzipped files fails as the tempdir() becomes full
+I read in the unzipped files and re-zipped the files once that was done
+```{r}
+convert_bismark_CpG_reports_into_methylKit_DB(path_to_data = path_to_data,
+                                              sample_sheet = sample_sheet,
+                                              pattern_to_remove = p2rm,
+                                              db_output_dir = output_dir)
+```
+
+## Downstream analysis
+Also this part was mainly adapted from Meeri's code
+```{r}
+methObj <- readRDS(paste0(output_dir, "EMSeq_new_CpGs_as_methylRaw.RDS"))
+
+filtered_methObj <- filterByCoverage(methObj, lo.count = 10, lo.perc = NULL,
+                                     hi.count = NULL, hi.perc = 99.9)
+
+## Removing the WBC samples i.e. samples 44, 45 and 46
+## S28, S29 and S46 have no rows are left after filtering
+filtered_methObj <- reorganize(filtered_methObj,
+                               sample.ids = c(paste0("EMSEQ_IDTH_S", c(23:27, 30:43, 47:57))),
+                               treatment = rep(1, 30))
+
+united <- methylKit::unite(filtered_methObj, destrand = TRUE, mc.cores = 1)
+CpG_coords <- paste0(united$chr, ":", united$start, "-", united$end)
+meth_matrix <- methylKit::percMethylation(united)
+rownames(united) <- CpG_coords
+rownames(meth_matrix) <- CpG_coords
+
+data(IlluminaHumanMethylation450kprobe)
+probes <- IlluminaHumanMethylation450kprobe
+probes$chr <- paste0("chr", probes$chr)
+
+###### 1003 set
+load(paste0(input_dir, "mean001&1obest_1003_1826_4109_91classes.Rdata")) #from Elaheh Moradi
+CpGs_1003 <- probes[sel_feat, ]
+
+selected_probes <- makeGRangesFromDataFrame(CpGs_1003,
+                                            keep.extra.columns = TRUE,
+                                            ignore.strand = FALSE,
+                                            seqinfo = NULL,
+                                            seqnames.field = "chr",
+                                            start.field = "start",
+                                            end.field = "end",
+                                            strand.field = "strand")
+
+measured_CpGs <- GRanges(rownames(meth_matrix))
+names(measured_CpGs) <- rownames(meth_matrix)
+
+###distances to CpGs
+distance_obj <- distanceToNearest(selected_probes, measured_CpGs,
+                                  ignore.strand = TRUE)
+distance_obj_max50kb <- distance_obj[mcols(distance_obj)$distance <= 50000]
+
+## checking which CpGs are covered
+matched <- unique(queryHits(distance_obj))
+unmatched <- setdiff(seq_along(selected_probes), matched)
+## check the chromosome distribution
+table(seqnames(selected_probes[unmatched]))
+
+pdf(paste0(output_dir, "Distance_histogram.pdf"), height = 6, width = 6)
+hist(log10(mcols(distance_obj)$distance + 1), 50,
+     main = "1003: Probe distance to nearest EMseq CpG",
+     xaxt = "n", xlab = "Distance (bp)")
+axis(side = 1, at = 0:7, labels = c(0, 10^(1:7)))
+
+hist(mcols(distance_obj)$distance, 100,
+     main = "1003: Probe distance to nearest EMseq CpG",
+     xlab = "Distance (bp)")
+
+hist(mcols(distance_obj_max50kb)$distance, 100,
+     main = "1003: Probe distance to nearest EMseq CpG <= 50kb",
+     xlab = "Distance (bp)")
+
+dev.off()
+
+## adopt to filter for the covered CpGs
+filtered_probes <- selected_probes[-(unmatched)]
+filtered_probes$Dist_to_nearest_CpG <- mcols(distance_obj)$distance
+write.xlsx(as.data.frame(filtered_probes),
+           paste0(output_dir, "feat_1003_Illumina450kprobe_new_EMseq.xlsx"),
+           overwrite = TRUE)
+
+coverages <- getData(united)[subjectHits(distance_obj),
+                             grep("coverage", colnames(united))]
+coverages$Probe_ID <- names(selected_probes[queryHits(distance_obj)])
+coverages$Dist.to.nearest.CpG <- mcols(distance_obj)$distance
+colnames(coverages)[1:30] <- c(paste0("EMSEQ_IDTH_S", c(23:27, 30:43, 47:57)))
+
+write.xlsx(as.data.frame(coverages),
+           paste0(output_dir, "new_EMseq_coverages_for_the_CpGs_nearest_to_probes.xlsx"),
+           overwrite = TRUE)
+
+CpGs_nearest_to_probes <- meth_matrix[subjectHits(distance_obj), ]
+rownames(CpGs_nearest_to_probes) <- names(selected_probes[queryHits(distance_obj)])
+CpGs_nearest_to_probes <- CpGs_nearest_to_probes / 100
+
+CpGs_nearest_to_probes <- data.frame(CpGs_nearest_to_probes)
+CpGs_nearest_to_probes[["Dist.betw.probe.and.CpG"]] <- mcols(selected_probes[rownames(CpGs_nearest_to_probes)])[["Dist.to.nearest.CpG"]]
+
+saveRDS(CpGs_nearest_to_probes,
+        paste0(output_dir, "feat_1003_for_new_EMseq_samples.RDS"))
+
+#Broadening the probes to regions
+expand_lengths <- c(0, 50)
+
+for (i in seq_along(expand_lengths)) {
+  expand_length <- expand_lengths[i]
+
+  #We don't want to expand the probes twice...
+  regions_nearest_to_probes <- rownames(meth_matrix[subjectHits(distance_obj), ])
+  regions_nearest_to_probes <- GRanges(regions_nearest_to_probes)
+  mcols(regions_nearest_to_probes)["original.CpG.site"] <- start(regions_nearest_to_probes)
+
+  end(regions_nearest_to_probes) <- end(regions_nearest_to_probes) + expand_length
+  start(regions_nearest_to_probes) <- start(regions_nearest_to_probes) - expand_length
+  names(regions_nearest_to_probes) <- names(selected_probes[queryHits(distance_obj)])
+
+  mcols(measured_CpGs) <- data.frame(meth_matrix[names(measured_CpGs), ])
+
+  olaps <- findOverlaps(measured_CpGs,
+                        regions_nearest_to_probes,
+                        type = "within") # query, subject, complete overlap
+
+  res <- regions_nearest_to_probes[subjectHits(olaps)] # using targets as coordinates
+  mcols(res) <- mcols(measured_CpGs[queryHits(olaps)])
+
+  mcols(res)[["region"]] <- paste0(as.vector(seqnames(res)), ":",
+                                   as.vector(start(res)), "-",
+                                   as.vector(end(res)))
+  mcols(res)[["probe"]] <- names(res)
+  mcols(res)[["original.site"]] <- regions_nearest_to_probes[names(res)]$original.CpG.site
+
+  names(res) <- NULL
+
+  meth_matrix_for_aggregation <- as.data.frame(mcols(res))
+  rownames(meth_matrix_for_aggregation) <- NULL
+
+  numerical_columns <- colnames(meth_matrix_for_aggregation)[grepl("EMSEQ", colnames(meth_matrix_for_aggregation))]
+  matrix_aggregated <- aggregate(meth_matrix_for_aggregation[, numerical_columns],
+                                by = list(Target = meth_matrix_for_aggregation$probe),
+                                FUN = mean,
+                                na.rm = TRUE)
+  rownames(matrix_aggregated) <- matrix_aggregated$Target
+  matrix_aggregated <- matrix_aggregated[, -1]
+
+  matrix_aggregated <- matrix_aggregated / 100
+  colnames(matrix_aggregated) <- gsub("X", "", colnames(matrix_aggregated))
+
+  matrix_aggregated[["CpGs.aggregated"]] <- table(res$probe)[rownames(matrix_aggregated)]
+  matrix_aggregated[["Dist.betw.probe.and.CpG"]] <- mcols(selected_probes[rownames(matrix_aggregated)])[["Dist.to.nearest.CpG"]]
+
+
+  fname <- paste0("feat_1003_for_EMseq_samples_CpGs.nearest.to.probes.aggregated.", expand_length, "bp.expansion.RDS")
+  fname <- file.path(output_dir, fname)
+  saveRDS(matrix_aggregated, fname)
+
+
+  #storing also as an excel
+  fname <- file.path(output_dir, paste0("feat_1003_for_EMseq_samples_CpGs.nearest.to.probes.aggregated.", expand_length, "bp.expansion.xlsx"))
+  matrix_aggregated$Probe_ID <- rownames(matrix_aggregated)
+  write.xlsx(matrix_aggregated, file = fname, overwrite = TRUE)
+
+}
+
+########## Analyzing samplewise capturing of the features
+captured_probe_counts <- c()
+#We look for features where the dist to neares CpG is 0
+for (i in seq_along(filtered_methObj)) {
+  tmp_distance_obj <- distanceToNearest(selected_probes, as(filtered_methObj[[i]], "GRanges"),
+                                        ignore.strand = TRUE)
+  captured_probe_counts <- c(captured_probe_counts,
+                             sum(mcols(tmp_distance_obj)$distance == 0))
+
+}
+names(captured_probe_counts) <- getSampleID(filtered_methObj)
+names(captured_probe_counts) <- gsub("EMSEQ_IDTH_", "",
+                                     names(captured_probe_counts))
+
+
+pdf(paste0(output_dir, "Feature_capture_in_new_EMseq_samples.pdf"),
+    height = 6, width = 6)
+barplot(captured_probe_counts, las = 2,
+        main = "Captured features (dist. between CpG and nearest probe is 0)",
+        ylim = c(0, 1000), ylab = "Features")
+dev.off()
+```
