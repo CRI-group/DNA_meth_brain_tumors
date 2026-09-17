@@ -1,0 +1,278 @@
+---
+title: "EMSeq_data_processing"
+output: github_document
+---
+
+```{r setup, include=FALSE}
+.libPaths(c("~/R_packages", .libPaths()))
+options(bitmapType = "cairo")
+```
+
+## Converting EMSeq data into methyKit format
+The code is adapted from Meeri Pekkarinen's code
+Quick recap of the steps so far:
+FastQC on raw data -> Adapter trimming (TrimGalore!) -> new FastQC
+Alignment of trimmed adapter reads with bismark
+Deduplication with bismark (no UMIs in the workflow)
+Methylation extraction with bismark (on the deduplicated NOT SORTED reads)
+Note: Sorted bams and indices were generated in 06_Sorted only for Tomi, NOT used for methylation extraction
+
+### setup
+```{r}
+library(methylKit, lib = "~/R_packages")
+library(scales)
+library(openxlsx, lib = "~/R_packages")
+library(plotrix)
+library(IlluminaHumanMethylation450kprobe, lib = "~/R_packages")
+
+input_dir <- "/scratch/svc_td_cri/datasets/EMSeq_cfDNA_revision/"
+p2rm <- "_R1_val_1_bismark_bt2_pe.deduplicated.CpG_report.txt"
+path_to_data <- paste0(input_dir, "07_Methylation_calling/")
+output_dir <- paste0("/scratch/svc_td_cri/projects/imputation/data/data2impute/")
+sample_sheet <- paste0(input_dir, "aviti_sample_sheet.csv")
+```
+
+
+
+## Downstream analysis
+Also this part was mainly adapted from Meeri's code
+
+## New EMseq samples
+```{r}
+methObj <- readRDS(paste0(input_dir, "08_R_analysis/EMSeq_new_CpGs_as_methylRaw.RDS"))
+
+filtered_methObj <- filterByCoverage(methObj, lo.count = 10, lo.perc = NULL,
+                                     hi.count = NULL, hi.perc = 99.9)
+
+## Removing the WBC samples i.e. samples 44, 45 and 46
+## S28, S29 and S46 have no rows are left after filtering
+filtered_methObj <- reorganize(filtered_methObj,
+                               sample.ids = c(paste0("EMSEQ_IDTH_S", c(23:27,30:43, 47:57))),
+                               treatment = rep(1, 30))
+
+united <- methylKit::unite(filtered_methObj, destrand = TRUE, mc.cores = 1, min.per.group = 1L)
+CpG_coords <- paste0(united$chr, ":", united$start, "-", united$end)
+meth_matrix <- methylKit::percMethylation(united)
+rownames(united) <- CpG_coords
+rownames(meth_matrix) <- CpG_coords
+
+data(IlluminaHumanMethylation450kprobe)
+probes <- IlluminaHumanMethylation450kprobe
+probes$chr <- paste0("chr", probes$chr)
+
+###### 1003 set
+load(paste0(input_dir, "mean001&1obest_1003_1826_4109_91classes.Rdata")) #from Elaheh Moradi
+CpGs_1003 <- probes[sel_feat, ]
+
+selected_probes <- makeGRangesFromDataFrame(CpGs_1003,
+                                            keep.extra.columns = TRUE,
+                                            ignore.strand = FALSE,
+                                            seqinfo = NULL,
+                                            seqnames.field = "chr",
+                                            start.field = "start",
+                                            end.field = "end",
+                                            strand.field = "strand")
+
+measured_CpGs <- GRanges(rownames(meth_matrix))
+names(measured_CpGs) <- rownames(meth_matrix)
+
+
+probe_keys <- paste0(CpGs_1003$chr, ":", CpGs_1003$site, "-", CpGs_1003$site)
+
+idx <- match(probe_keys, rownames(meth_matrix))
+
+CpGs_matching_probes <- meth_matrix[idx[!is.na(idx)], ]
+rownames(CpGs_matching_probes) <- CpGs_1003$Probe_ID[!is.na(idx)]
+CpGs_matching_probes <- CpGs_matching_probes / 100
+CpGs_matching_probes = data.frame(CpGs_matching_probes)
+
+saveRDS(CpGs_matching_probes, paste0(output_dir, "feat_1003_for_EMseq_new_index.CpGs_min_cov_10.RDS"))
+
+
+
+
+
+```
+
+
+
+## old EMSEQ
+```{r}
+methObj <- readRDS(paste0("/scratch/svc_td_cri/projects/BSSeq_mutation_calling/imputation/data/CpGs_as_methylRaw_EMSEQ.RDS"))
+
+filtered_methObj <- filterByCoverage(methObj, lo.count = 10, lo.perc = NULL,
+                                     hi.count = NULL, hi.perc = 99.9)
+
+filtered_methObj = reorganize(filtered_methObj, sample.ids =c(paste0("EMSEQ_IDTH_S0", 1:9), paste0("EMSEQ_IDTH_S", 10:20 )), treatment=rep(1, 20))
+
+## Update on 06/2023: Removing the WBC samples i.e. samples 16, 17 and 18
+filtered_methObj = reorganize(filtered_methObj, sample.ids =c(paste0("EMSEQ_IDTH_S0", 1:9), paste0("EMSEQ_IDTH_S", c(10:15,19,20))), treatment=rep(1, 17))
+
+united <- methylKit::unite(filtered_methObj, destrand = TRUE, mc.cores = 1, min.per.group = 1L)
+CpG_coords <- paste0(united$chr, ":", united$start, "-", united$end)
+meth_matrix <- methylKit::percMethylation(united)
+rownames(united) <- CpG_coords
+rownames(meth_matrix) <- CpG_coords
+
+data(IlluminaHumanMethylation450kprobe)
+probes <- IlluminaHumanMethylation450kprobe
+probes$chr <- paste0("chr", probes$chr)
+
+###### 1003 set
+load(paste0(input_dir, "mean001&1obest_1003_1826_4109_91classes.Rdata")) #from Elaheh Moradi
+CpGs_1003 <- probes[sel_feat, ]
+
+selected_probes <- makeGRangesFromDataFrame(CpGs_1003,
+                                            keep.extra.columns = TRUE,
+                                            ignore.strand = FALSE,
+                                            seqinfo = NULL,
+                                            seqnames.field = "chr",
+                                            start.field = "start",
+                                            end.field = "end",
+                                            strand.field = "strand")
+
+measured_CpGs <- GRanges(rownames(meth_matrix))
+names(measured_CpGs) <- rownames(meth_matrix)
+
+
+probe_keys <- paste0(CpGs_1003$chr, ":", CpGs_1003$site, "-", CpGs_1003$site)
+
+idx <- match(probe_keys, rownames(meth_matrix))
+
+CpGs_matching_probes <- meth_matrix[idx[!is.na(idx)], ]
+rownames(CpGs_matching_probes) <- CpGs_1003$Probe_ID[!is.na(idx)]
+CpGs_matching_probes <- CpGs_matching_probes / 100
+CpGs_matching_probes = data.frame(CpGs_matching_probes)
+
+saveRDS(CpGs_matching_probes, paste0(output_dir, "feat_1003_for_EMseq_original_index.CpGs_min_cov_10.RDS"))
+
+
+```
+
+## cfRRBS
+```{r}
+methObj <- readRDS(paste0("/scratch/svc_td_cri/projects/cfDNA/cfRRBS_alignments/cfRRBS_as_methylRaw.RDS"))
+getSampleID(methObj)
+```
+
+
+```{r}
+samples.to.include = read.table("/scratch/svc_td_cri/projects/cfDNA/cfRRBS_alignments/cfRRBS_sample_sheet.csv", sep = ";", header = T)
+samples.to.include = samples.to.include$Sample_id
+methObj = reorganize(methObj, sample.ids = samples.to.include, treatment=rep(1, length(samples.to.include)))
+
+filtered_methObj <- filterByCoverage(methObj, lo.count = 10, lo.perc = NULL,
+                                     hi.count = NULL, hi.perc = 99.9)
+
+
+united <- methylKit::unite(filtered_methObj, destrand = TRUE, mc.cores = 1, min.per.group = 1L)
+CpG_coords <- paste0(united$chr, ":", united$start, "-", united$end)
+meth_matrix <- methylKit::percMethylation(united)
+
+rownames(united) <- CpG_coords
+rownames(meth_matrix) <- CpG_coords
+
+data(IlluminaHumanMethylation450kprobe)
+probes <- IlluminaHumanMethylation450kprobe
+probes$chr <- paste0("chr", probes$chr)
+
+###### 1003 set
+load(paste0(input_dir, "mean001&1obest_1003_1826_4109_91classes.Rdata")) #from Elaheh Moradi
+CpGs_1003 <- probes[sel_feat, ]
+
+selected_probes <- makeGRangesFromDataFrame(CpGs_1003,
+                                            keep.extra.columns = TRUE,
+                                            ignore.strand = FALSE,
+                                            seqinfo = NULL,
+                                            seqnames.field = "chr",
+                                            start.field = "start",
+                                            end.field = "end",
+                                            strand.field = "strand")
+
+measured_CpGs <- GRanges(rownames(meth_matrix))
+names(measured_CpGs) <- rownames(meth_matrix)
+
+
+probe_keys <- paste0(CpGs_1003$chr, ":", CpGs_1003$site, "-", CpGs_1003$site)
+
+idx <- match(probe_keys, rownames(meth_matrix))
+
+CpGs_matching_probes <- meth_matrix[idx[!is.na(idx)], ]
+rownames(CpGs_matching_probes) <- CpGs_1003$Probe_ID[!is.na(idx)]
+CpGs_matching_probes <- CpGs_matching_probes / 100
+CpGs_matching_probes = data.frame(CpGs_matching_probes)
+
+saveRDS(CpGs_matching_probes, paste0(output_dir, "feat_1003_for_cfRRBS_index.CpGs_min_cov_10.RDS"))
+
+```
+
+## SureSelect
+```{r}
+methObj <- readRDS(paste0("/scratch/svc_td_cri/projects/cfDNA/SureSelect_alignments/SureSelect_as_methylRaw.RDS"))
+getSampleID(methObj)
+```
+
+
+```{r}
+samples.to.include = read.table("/scratch/svc_td_cri/projects/cfDNA/SureSelect_alignments/SureSelect_sample_sheet.csv", sep = ";", header = T)
+sampleid2name = samples.to.include[match(getSampleID(methObj),samples.to.include$Sample_id),]$new_name
+
+for( i in seq_along(methObj)){
+  methObj[[i]]@sample.id = sampleid2name[i]
+}
+
+getSampleID(methObj)
+filtered_methObj <- filterByCoverage(methObj, lo.count = 10, lo.perc = NULL,
+                                     hi.count = NULL, hi.perc = 99.9)
+
+filtered_methObj = reorganize(filtered_methObj, sample.ids =c(paste0("SS_0", 1:9), paste0("SS_", c(10:15,19:20))), treatment=rep(1, 17))
+getSampleID(filtered_methObj)
+
+united <- methylKit::unite(filtered_methObj, destrand = TRUE, mc.cores = 1, min.per.group = 1L)
+CpG_coords <- paste0(united$chr, ":", united$start, "-", united$end)
+meth_matrix <- methylKit::percMethylation(united)
+rownames(united) <- CpG_coords
+rownames(meth_matrix) <- CpG_coords
+
+data(IlluminaHumanMethylation450kprobe)
+probes <- IlluminaHumanMethylation450kprobe
+probes$chr <- paste0("chr", probes$chr)
+
+###### 1003 set
+load(paste0(input_dir, "mean001&1obest_1003_1826_4109_91classes.Rdata")) #from Elaheh Moradi
+CpGs_1003 <- probes[sel_feat, ]
+
+selected_probes <- makeGRangesFromDataFrame(CpGs_1003,
+                                            keep.extra.columns = TRUE,
+                                            ignore.strand = FALSE,
+                                            seqinfo = NULL,
+                                            seqnames.field = "chr",
+                                            start.field = "start",
+                                            end.field = "end",
+                                            strand.field = "strand")
+
+measured_CpGs <- GRanges(rownames(meth_matrix))
+names(measured_CpGs) <- rownames(meth_matrix)
+
+
+probe_keys <- paste0(CpGs_1003$chr, ":", CpGs_1003$site, "-", CpGs_1003$site)
+
+idx <- match(probe_keys, rownames(meth_matrix))
+
+CpGs_matching_probes <- meth_matrix[idx[!is.na(idx)], ]
+rownames(CpGs_matching_probes) <- CpGs_1003$Probe_ID[!is.na(idx)]
+CpGs_matching_probes <- CpGs_matching_probes / 100
+CpGs_matching_probes = data.frame(CpGs_matching_probes)
+
+saveRDS(CpGs_matching_probes, paste0(output_dir, "feat_1003_for_SureSelect_index.CpGs_min_cov_10.RDS"))
+
+
+```
+
+
+
+
+
+
+
+
