@@ -1,0 +1,181 @@
+
+```{r}
+knn_reference_impute <- function(reference,
+                                 test,
+                                 k = 7) {
+  stopifnot(is.matrix(reference))
+  stopifnot(is.matrix(test))
+  
+  if (!identical(rownames(reference), rownames(test))) {
+    stop("Row names of reference and test matrices must match.")
+  }
+  
+  if (anyNA(reference)) {
+    stop("Reference matrix must not contain missing values.")
+  }
+  
+  imputed <- test
+  n_test <- ncol(test)
+  n_ref  <- ncol(reference)
+  
+  for (i in seq_len(n_test)) {
+    x <- test[, i]
+    observed <- !is.na(x)
+    
+    if (sum(observed) == 0)
+      next
+    
+    x_obs <- x[observed]
+    corrs <- numeric(n_ref)
+  
+    for (j in seq_len(n_ref)) {
+      corrs[j] <- suppressWarnings(
+        cor(
+          x_obs,
+          reference[observed, j],
+          method = "pearson"
+        )
+      )
+    }
+    
+    corrs[is.na(corrs)] <- 0
+    nn <- order(corrs, decreasing = TRUE)[seq_len(min(k, n_ref))]
+    missing <- which(is.na(x))
+    
+    if (length(missing) > 0) {
+      imputed[missing, i] <-
+        apply(reference[missing, nn, drop = FALSE],
+              1,
+              median)
+    }
+  }
+  imputed
+}
+```
+
+## load Capper validation and reference cohorts
+```{r}
+ref <- readRDS("/scratch/svc_td_cri/projects/CNS_classification/imputation/data/capper_ref_beta_1003.RDS")
+val <- as.matrix(readRDS("/scratch/svc_td_cri/projects/CNS_classification/imputation/data/capper_val_beta_1003.RDS"))
+
+ref <- as.matrix(ref)
+probes <- rownames(ref)
+all(rownames(ref) == rownames(val)) ## ensure matrices have probes in the same order
+
+capper_all <- cbind(ref,val)
+```
+
+## imputation of 1st EMseq cohort
+```{r}
+emseq_old <- readRDS("/scratch/svc_td_cri/projects/CNS_classification/imputation/data/data2impute/feat_1003_for_EMseq_old_index.CpGs_min_cov_10.RDS")
+emseq_old <- as.matrix(emseq_old[match(probes, rownames(emseq_old)),])
+
+res_em = data.frame(row.names = c("25%", "50%", "75%"))
+
+n_reps <- 10
+precentaes <- c(0.1, 0.25, 0.5, 0.75, 0.9)
+
+for(p in precentaes){
+
+  all_ae <- numeric(0)
+
+  for(i in 1:n_reps){
+
+    test <- emseq_old
+
+    obs_idx <- which(!is.na(emseq_old))
+    mask_idx <- sample(obs_idx, round(p * length(obs_idx)))
+
+    true_values <- emseq_old[mask_idx]
+    test[mask_idx] <- NA
+
+    imputed <- knn_reference_impute(capper_all, test, k = 7)
+
+    pred_values <- imputed[mask_idx]
+
+    ae <- abs(pred_values - true_values)
+
+    all_ae <- c(all_ae, ae)
+  }
+
+  iter_res <- quantile(all_ae, probs = c(0.25, 0.5, 0.75), na.rm = TRUE)
+
+  res_em <- cbind(res_em, iter_res)
+}
+
+colnames(res_em) <- c("10%", "25%", "50%", "75%", "90%")
+
+```
+
+
+## capper validation cohort imputation 
+```{r}
+n_reps <- 10
+precentaes <- c(0.1,0.2,0.3,0.4,0.5,0.6,0.7,0.8,0.9)
+
+res_val <- data.frame(row.names = c("25%", "50%", "75%"))
+
+for(p in precentaes){
+
+  all_ae <- numeric(0)
+
+  for(i in 1:n_reps){
+
+    test <- val
+
+    obs_idx <- which(!is.na(val))
+    mask_idx <- sample(obs_idx, round(p * length(obs_idx)))
+
+    true_values <- val[mask_idx]
+    test[mask_idx] <- NA
+
+    imputed <- knn_reference_impute(ref, test, k = 7)
+
+    pred_values <- imputed[mask_idx]
+
+    ae <- abs(pred_values - true_values)
+
+    all_ae <- c(all_ae, ae)
+  }
+
+  iter_res <- quantile(all_ae, probs = c(0.25, 0.5, 0.75), na.rm = TRUE)
+
+  res_val <- cbind(res_val, iter_res)
+}
+
+colnames(res_val) <- c("10%","20%","30%","40%","50%","60%","70%","80%","90%")
+```
+
+# Plot Capper validation and EMseq imputation absolute error quartiles
+```{r}
+options(bitmapType = "cairo")
+library(ggplot2)
+
+df <- rbind(
+  data.frame(
+    x = as.numeric(sub("%", "", colnames(res_val))),
+    q25 = as.numeric(res_val["25%", ]),
+    q50 = as.numeric(res_val["50%", ]),
+    q75 = as.numeric(res_val["75%", ]),
+    dataset = "Capper validation cohort"
+  ),
+  data.frame(
+    x = as.numeric(sub("%", "", colnames(res_em))),
+    q25 = as.numeric(res_em["25%", ]),
+    q50 = as.numeric(res_em["50%", ]),
+    q75 = as.numeric(res_em["75%", ]),
+    dataset = "EM-sequencing"
+  )
+)
+
+p <- ggplot(df, aes(x = x)) +
+  geom_ribbon(aes(ymin = q25, ymax = q75),
+              fill = "steelblue", alpha = 0.2) +
+  geom_line(aes(y = q50), linewidth = 1.2, colour = "steelblue") +
+  facet_wrap(~dataset, nrow = 1) +
+  theme_minimal() +
+  labs(x = "Percentage", y = "Value")
+p
+```
+
+

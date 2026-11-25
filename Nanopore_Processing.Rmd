@@ -1,0 +1,157 @@
+
+## Setup the libraries and directories
+
+```{r}
+library(arrow, lib = "/scratch/svc_td_cri/projects/CNS_TF_project/R packages/")
+library(openxlsx)
+library(dplyr)
+library(tidyr)
+library(purrr)
+
+input_dir <- "/scratch/svc_td_cri/projects/cfDNA/Nanopore_PacBio_Data/"
+```
+
+
+## Read in the data
+
+```{r}
+## The R9 and the R10 contain partially same, partially different results
+## Keep them separate
+
+## read in all the files for ONT9
+file_path <- paste0(input_dir, "ONT_R9/")
+files <- list.files(file_path,
+                    pattern = "\\.feather$",
+                    full.names = TRUE)
+## extract the basenames for matching with the metadata
+sample_names <- sub("_[^_]+\\.feather$", "", basename(files))
+
+R9_list <- lapply(files, read_feather)
+names(R9_list) <- sample_names
+
+## repeat for ONT10
+file_path <- paste0(input_dir, "ONT_R10/")
+files <- list.files(file_path,
+                    pattern = "\\.feather$",
+                    full.names = TRUE)
+
+R10_list <- lapply(files, read_feather)
+names(R10_list) <- basename(files)
+
+## read in the 1003 features to check the overlap
+load(paste0(input_dir, "alldata_1003feat.Rdata"))
+CPGs_1003 <- colnames(reference_cohort)
+```
+
+
+## Combine the repeated measurements and count again
+```{r}
+## defining the replicates and combine them
+groups <- split(R9_list, names(R9_list))
+R9_combined_samples <- lapply(groups, bind_rows)
+
+## repeat for R10
+## the naming is different, therefore 2 steps
+sample_ids <- sub("\\.feather$", "", names(R10_list))
+# remove trailing _2
+sample_ids <- sub("_2$", "", sample_ids)
+groups <- split(R10_list, sample_ids)
+R10_combined_samples <- lapply(groups, bind_rows)
+
+## filter the combined samples
+## do twice, once for R9 and once for R10
+R9_combined_filtered <- lapply(R9_combined_samples, function(df) {
+  df[df$epic_id %in% CPGs_1003, ]
+})
+
+R10_combined_filtered <- lapply(R10_combined_samples, function(df) {
+  df[df$epic_id %in% CPGs_1003, ]
+})
+
+## some CpGs have more than 1 measurement, check how many per sample
+R9_combined_measurement_counts <- data.frame(
+  sample = names(R9_combined_filtered),
+  n_rows = sapply(R9_combined_filtered, nrow),
+  unique_ids = sapply(R9_combined_filtered, function(df) length(unique(df$epic_id)))
+)
+## 1 sample has 1002 CpGs covered
+
+R10_combined_measurement_counts <- data.frame(
+  sample = names(R10_combined_filtered),
+  n_rows = sapply(R10_combined_filtered, nrow),
+  unique_ids = sapply(R10_combined_filtered, function(df) length(unique(df$epic_id)))
+)
+## only 1 R10 sample has coverage for all 1003 features
+
+## extract the sample_id and merge with the sample_info table
+R9_combined_measurement_counts$Sample.ID <- sub(".*(IEG[0-9]+).*", "\\1", R9_combined_measurement_counts$sample)
+R10_combined_measurement_counts$Sample.ID <- sub(".*(IEG[0-9]+).*", "\\1", R10_combined_measurement_counts$sample)
+
+R9_sample_info <- read.xlsx(paste0(input_dir, "41591_2024_3435_MOESM3_ESM.xlsx"), sheet = 10)
+R10_sample_info <- read.xlsx(paste0(input_dir, "41591_2024_3435_MOESM3_ESM.xlsx"), sheet = 15)
+colnames(R10_sample_info)[4] <- "Clinical.Diagnosis"
+
+R9_sample_info_unique <- R9_sample_info |>
+  distinct(Sample.ID, Clinical.Diagnosis)
+
+R10_sample_info_unique <- R10_sample_info |>
+  distinct(Sample.ID, Clinical.Diagnosis)
+
+R9_combined_sample_info_combined <- merge(R9_combined_measurement_counts, R9_sample_info_unique, by = "Sample.ID")
+R10_combined_sample_info_combined <- merge(R10_combined_measurement_counts, R10_sample_info_unique, by = "Sample.ID")
+
+## write to file
+# write.xlsx(R9_combined_sample_info_combined, file = paste0(input_dir, "Nanopore_R9_combined_1003_coverage.xlsx"))
+# write.xlsx(R10_combined_sample_info_combined, file = paste0(input_dir, "Nanopore_R10_combined_1003_coverage.xlsx"))
+```
+
+
+# convert into beta martix of mean methylation probabilities
+```{r}
+R9_combined_methylation <- imap_dfr(
+  R9_combined_filtered,
+  function(df, sample_name) {
+    df %>%
+      group_by(epic_id) %>%
+      summarise(
+        methylation = mean(methylation, na.rm = TRUE),
+        .groups = "drop"
+      ) %>%
+      mutate(sample = sample_name)
+  }
+) %>%
+  pivot_wider(
+    names_from = sample,
+    values_from = methylation
+  )
+
+R9_combined_methylation <- as.data.frame(R9_combined_methylation)
+
+rownames(R9_combined_methylation) <- R9_combined_methylation$epic_id
+
+R9_combined_methylation$epic_id <- NULL
+
+R10_combined_methylation <- imap_dfr(
+  R10_combined_filtered,
+  function(df, sample_name) {
+    df %>%
+      group_by(epic_id) %>%
+      summarise(
+        methylation = mean(methylation, na.rm = TRUE),
+        .groups = "drop"
+      ) %>%
+      mutate(sample = sample_name)
+  }
+) %>%
+  pivot_wider(
+    names_from = sample,
+    values_from = methylation
+  )
+
+R10_combined_methylation <- as.data.frame(R10_combined_methylation)
+
+rownames(R10_combined_methylation) <- R10_combined_methylation$epic_id
+
+R10_combined_methylation$epic_id <- NULL
+```
+

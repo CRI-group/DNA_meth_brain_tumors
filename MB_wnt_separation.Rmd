@@ -1,0 +1,164 @@
+
+
+# load data
+```{r}
+beta_mb = readRDS("/scratch/svc_td_cri/projects/CNS_classification/MBwnt/data/MBs_beta_1003.RDS") # processed MB epic data from GSE337222
+beta_mb = beta_mb[c("cg05908105","cg08123444"),] # Keep MBwnt / embryonal distinction probes
+meta_mb = as.data.frame(t(read.table("/scratch/svc_td_cri/projects/CNS_classification/MBwnt/data/MBs_series_matrix.txt"))[-1,c(2,14)]) # keep sample ID and subclass columns
+colnames(meta_mb) = c("ID", "subclass")
+table(meta_mb$subclass)
+correct_gs = c("subgroup: MB,_G3", "subgroup: MB,_G4", "subgroup: MB,_SHH_CHL_AD", "subgroup: MB,_SHH_CHL_INF", "subgroup: MB,_WNT")
+meta_mb = meta_mb[meta_mb$subclass %in% correct_gs, ]  # keep only MBs as the samples should only be those
+table(meta_mb$subclass)
+beta_mb = beta_mb[,meta_mb$ID]
+```
+
+## MB wnt identification based cg05908105 and cg08123444 < 0.5
+```{r}
+meta_mb$wnt = ifelse(meta_mb$subclass == "subgroup: MB,_WNT", "MB_WNT", "Other_MB")
+
+meta_mb$wnt_pred = ifelse(beta_mb[1,] <= 0.5 & beta_mb[2,] <= 0.5, "MB_WNT", "Other_MB")
+
+beta_mb[,meta_mb[meta_mb$wnt_pred == "Other_MB" & meta_mb$wnt == "MB_WNT",]$ID]
+
+acc = mean(meta_mb$wnt == meta_mb$wnt_pred)
+prec = mean(meta_mb[meta_mb$wnt_pred == "MB_WNT", ]$wnt == meta_mb[meta_mb$wnt_pred == "MB_WNT", ]$wnt_pred)
+rec = mean(meta_mb[meta_mb$wnt == "MB_WNT", ]$wnt == meta_mb[meta_mb$wnt == "MB_WNT", ]$wnt_pred)
+f1 = 2*prec*rec/(prec+rec)
+
+message("accuracy: ", acc)
+message("precision: ", prec)
+message("recall: ", rec)
+message("F1-score: ", f1)
+
+mean(beta_mb[1,])
+mean(beta_mb[2,])
+
+```
+
+## MB wnt identification based cg05908105 < 0.5
+```{r}
+meta_mb$wnt = ifelse(meta_mb$subclass == "subgroup: MB,_WNT", "MB_WNT", "Other_MB")
+
+meta_mb$wnt_pred = ifelse(beta_mb[1,] <= 0.5, "MB_WNT", "Other_MB")
+
+acc = mean(meta_mb$wnt == meta_mb$wnt_pred)
+prec = mean(meta_mb[meta_mb$wnt_pred == "MB_WNT", ]$wnt == meta_mb[meta_mb$wnt_pred == "MB_WNT", ]$wnt_pred)
+rec = mean(meta_mb[meta_mb$wnt == "MB_WNT", ]$wnt == meta_mb[meta_mb$wnt == "MB_WNT", ]$wnt_pred)
+f1 = 2*prec*rec/(prec+rec)
+
+message("accuracy: ", acc)
+message("precision: ", prec)
+message("recall: ", rec)
+message("F1-score: ", f1)
+```
+
+## MB wnt identification based cg08123444 < 0.5
+```{r}
+meta_mb$wnt = ifelse(meta_mb$subclass == "subgroup: MB,_WNT", "MB_WNT", "Other_MB")
+
+meta_mb$wnt_pred = ifelse(beta_mb[2,] <= 0.5, "MB_WNT", "Other_MB")
+
+beta_mb[,meta_mb[meta_mb$wnt_pred == "Other_MB" & meta_mb$wnt == "MB_WNT",]$ID]
+
+acc = mean(meta_mb$wnt == meta_mb$wnt_pred)
+prec = mean(meta_mb[meta_mb$wnt_pred == "MB_WNT", ]$wnt == meta_mb[meta_mb$wnt_pred == "MB_WNT", ]$wnt_pred)
+rec = mean(meta_mb[meta_mb$wnt == "MB_WNT", ]$wnt == meta_mb[meta_mb$wnt == "MB_WNT", ]$wnt_pred)
+f1 = 2*prec*rec/(prec+rec)
+
+message("accuracy: ", acc)
+message("precision: ", prec)
+message("recall: ", rec)
+message("F1-score: ", f1)
+```
+
+## MB wnt identification based cg05908105 < 0.3 and cg08123444 < 0.5
+```{r}
+meta_mb$wnt = ifelse(meta_mb$subclass == "subgroup: MB,_WNT", "MB_WNT", "Other_MB")
+
+meta_mb$wnt_pred  = ifelse(beta_mb[1,] <= 0.3 & beta_mb[2,] <= 0.5, "MB_WNT", "Other_MB")
+
+beta_mb[,meta_mb[meta_mb$wnt_pred == "Other_MB" & meta_mb$wnt == "MB_WNT",]$ID]
+
+acc = mean(meta_mb$wnt == meta_mb$wnt_pred)
+prec = mean(meta_mb[meta_mb$wnt_pred == "MB_WNT", ]$wnt == meta_mb[meta_mb$wnt_pred == "MB_WNT", ]$wnt_pred)
+rec = mean(meta_mb[meta_mb$wnt == "MB_WNT", ]$wnt == meta_mb[meta_mb$wnt == "MB_WNT", ]$wnt_pred)
+f1 = 2*prec*rec/(prec+rec)
+
+message("accuracy: ", acc)
+message("precision: ", prec)
+message("recall: ", rec)
+message("F1-score: ", f1)
+
+mean(beta_mb[1,])
+mean(beta_mb[2,])
+sum(meta_mb$wnt == "MB_WNT")
+table(meta_mb$subclass)
+```
+
+
+## Plot MB subtype boxplots of cg05908105 and cg08123444 beta values
+
+```{r}
+library(ggplot2)
+library(dplyr)
+library(tidyverse)
+
+rownames(meta_mb) = meta_mb$ID
+
+long_df <- as.data.frame(beta_mb) %>%
+  rownames_to_column("Probe") %>%
+  pivot_longer(
+    cols = -Probe,
+    names_to = "Sample",
+    values_to = "Beta"
+    ) %>%
+  left_join(
+    meta_mb %>%
+      select(ID, subclass),
+    by = c("Sample" = "ID"))
+
+colnames(long_df) = c("probe","Sample","beta_value","Methylation class in Capper")
+
+filename <- paste0("MB_Wnt_boxplot_additional_cohort.pdf")
+pdf(file = filename)
+print(ggplot(long_df, aes(x = .data[["Methylation class in Capper"]], y = beta_value, fill = probe)) +
+        geom_boxplot(outlier.shape = NA) +
+        geom_point(position = position_dodge(width = 0.8),
+                   size = 1, alpha = 0.7) +
+        theme_classic() +
+        labs(x = "Tumor group", y = "beta value") +
+        theme(axis.text = element_text(angle = 45)) +
+        scale_fill_manual(values = c("cg05908105" = "#925878",
+                                     "cg08123444" = "#f1e86f")) +
+        geom_hline(yintercept = c(0.3, 0.5), color = "black", linewidth = 0.5) +
+        ylim(0, 1))
+dev.off()
+```
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
